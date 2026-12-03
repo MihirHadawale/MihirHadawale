@@ -9,7 +9,7 @@ The raw file's scrape time is printed and stored; the script REFUSES data older 
 (default 18 h) so stale data can't be reused silently.
 
 Funnel (counts at each stage): ICICI MTF-funded -> own funds (IM %) <= 40% -> scanned (non-ETF)
--> price data -> shareholding data -> promoter >= 50 & public <= 21 & pledge <= 10% of promoter shares and not rising vs last quarter (flagged when >= 0.1%) -> debt/reserves
+-> price data -> shareholding data -> promoter >= 50 & public <= 21 & pledge <= 10.5% of promoter shares (10% + 0.5% tolerance) and not rising vs last quarter (flagged when >= 0.1%) -> debt/reserves
 <= 0.5 (lenders fail) -> TTM sales and PAT >= -2% YoY and PAT > 0 -> within 20% of 52w low ->
 liquidity >= Rs 25 lakh/day -> fall reason not REJECT. EVERY dip-passer must carry a fall
 reason; unclassified names are listed and the run is marked INCOMPLETE. MF/FII % is shown,
@@ -25,7 +25,7 @@ from pathlib import Path
 import openpyxl
 from . import core, triggers
 
-P = dict(im_max=42.0, promoter_min=50.0, public_max=21.0, pledge_max=10.0, pledge_flag=0.1, de_max=0.5,
+P = dict(im_max=42.0, promoter_min=50.0, public_max=21.0, pledge_max=10.5, pledge_flag=0.1, de_max=0.5,
          growth_min=-2.0, dip_max=20.0, liq_min_lakh=25.0, leg_funds=10000.0, reserve=5000.0,
          leg2_drop=7.0, horizon_days=60, net_pct=5.0, K=triggers.K)
 TIER = {"KEEP": 0, "KEEP-CAUTIOUS": 1, "DRIFT": 2, "CAUTION": 3, "UNCLASSIFIED": 4, "REJECT": 9}
@@ -64,7 +64,7 @@ def derive(s):
     return s
 
 def pledge_fails(s):
-    """Pledge (% of promoter shares): <= 10% passes, but at/above 0.1% it must be flat or falling vs the
+    """Pledge (% of promoter shares): <= 10.5% (10% + 0.5% tolerance) passes, but at/above 0.1% it must be flat or falling vs the
     previous quarter (SHP XBRL, same source both quarters); an unknown trend fails."""
     if s.get("pledge") in (None, ""): return []
     p = float(s["pledge"])

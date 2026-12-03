@@ -77,13 +77,14 @@ def test_screen_funnel_and_rules(tmp_path):
     counts = [n for _, n in res["funnel"]]
     assert counts == [11, 10, 10, 10, 10, 8, 7, 6, 5, 4, 3]   # EDGE (IM 41.5%) passes the <=42% cut, HIIM (45%) does not
     assert screen.P["im_max"] == 42.0
-    assert screen.P["pledge_max"] == 10.0 and screen.P["pledge_flag"] == 0.1
+    assert screen.P["pledge_max"] == 10.5 and screen.P["pledge_flag"] == 0.1
     s = {"promoter": 60, "public": 10, "pledge": 0.01, "de": 0.1, "sales_yoy": 5, "pat_yoy": 5, "pat_ttm": 10}
     assert not screen.checks(s) and screen.pledge_txt(s).endswith("(verified)")          # < 0.1%: pass, no flag
-    assert screen.checks({**s, "pledge": 12.4}) == ["pledge 12.4% > 10%"]                 # above the cap
+    assert screen.checks({**s, "pledge": 12.4}) == ["pledge 12.4% > 10.5%"]                 # above the cap
     assert not screen.checks({**s, "pledge": 4.12, "pledge_prev": 8.14, "pledge_shp": 4.12})  # falling: pass
     assert screen.pledge_txt({**s, "pledge": 4.12, "pledge_prev": 8.14}).startswith("FLAG")
-    assert screen.checks({**s, "pledge": 10.07, "pledge_prev": 9.92, "pledge_shp": 10.11}) == ["pledge 10.07% > 10%"]
+    assert screen.checks({**s, "pledge": 10.07, "pledge_prev": 9.92, "pledge_shp": 10.11}) [0].startswith("pledge rising")   # under 10.5% but rising
+    assert screen.checks({**s, "pledge": 10.6, "pledge_prev": 11.0, "pledge_shp": 10.6}) == ["pledge 10.6% > 10.5%"]
     assert screen.checks({**s, "pledge": 5.0, "pledge_prev": 4.0, "pledge_shp": 5.0})[0].startswith("pledge rising")
     assert "unverified" in screen.checks({**s, "pledge": 0.6})[0]                          # trend unknown: fail
     assert res["out"] == ["REJ"] and "NEW" in res["uncl"] and not res["complete"]
