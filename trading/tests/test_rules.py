@@ -56,13 +56,13 @@ def test_trigger_gap_and_topup():
 def _fixture(tmp_path):
     wb = openpyxl.Workbook(); ws = wb.active; ws.title = "MTF funded"
     ws.append(["ICICI code", "NSE symbol", "m", "Company", "Y", "IM", "2nd"])
-    for s, im in [("GOOD", 31), ("HIIM", 45), ("OWN", 30), ("DEBT", 30), ("FALL", 30), ("HIGH", 30), ("ILLQ", 30), ("REJ", 30), ("NEW", 30), ("HELD", 30)]:
+    for s, im in [("GOOD", 31), ("HIIM", 45), ("EDGE", 41.5), ("OWN", 30), ("DEBT", 30), ("FALL", 30), ("HIGH", 30), ("ILLQ", 30), ("REJ", 30), ("NEW", 30), ("HELD", 30)]:
         ws.append([s, s, "code", s, "Y", im, im + 9])
     p = tmp_path / "icici.xlsx"; wb.save(p)
     base = dict(price=100, high52=150, low52=90, mcap=1000, promoter=60, public=15, fii_dii=10, pledge=0, borrowings=10, reserves=100,
                 sales_ttm=110, sales_ttm_prev=100, pat_ttm=11, pat_ttm_prev=10, avg_traded_lakh=100, basis="consolidated", sector="X")
     st = []
-    for s, ov in [("GOOD", {}), ("HIIM", {}), ("OWN", dict(public=30)), ("DEBT", dict(borrowings=80)), ("FALL", dict(pat_ttm=8)),
+    for s, ov in [("GOOD", {}), ("HIIM", {}), ("EDGE", dict(public=30)), ("OWN", dict(public=30)), ("DEBT", dict(borrowings=80)), ("FALL", dict(pat_ttm=8)),
                   ("HIGH", dict(low52=60)), ("ILLQ", dict(avg_traded_lakh=10)), ("REJ", {}), ("NEW", {}), ("HELD", {})]:
         st.append(dict(base, symbol=s, **ov))
     raw = tmp_path / "raw.json"; raw.write_text(json.dumps({"_meta": {"scraped_at": dt.datetime.now(dt.timezone(dt.timedelta(hours=5, minutes=30))).isoformat()}, "stocks": st}))
@@ -75,7 +75,8 @@ def test_screen_funnel_and_rules(tmp_path):
     pos = [dict(stock="HELD", nse_symbol="HELD", qty="5", portfolio_avg="100", product="MTF")]
     res = screen.run(p, raw, rs, pos, {"cash_limit": (50000.0, "ICICI", "now")}, 5)
     counts = [n for _, n in res["funnel"]]
-    assert counts == [10, 9, 9, 9, 9, 8, 7, 6, 5, 4, 3]
+    assert counts == [11, 10, 10, 10, 10, 8, 7, 6, 5, 4, 3]   # EDGE (IM 41.5%) passes the <=42% cut, HIIM (45%) does not
+    assert screen.P["im_max"] == 42.0
     assert res["out"] == ["REJ"] and "NEW" in res["uncl"] and not res["complete"]
     assert res["top5"] == ["GOOD"]                       # held excluded, unclassified not in top 5
     g = res["rows"]["GOOD"]
