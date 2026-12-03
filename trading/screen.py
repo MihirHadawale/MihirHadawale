@@ -9,7 +9,7 @@ The raw file's scrape time is printed and stored; the script REFUSES data older 
 (default 18 h) so stale data can't be reused silently.
 
 Funnel (counts at each stage): ICICI MTF-funded -> own funds (IM %) <= 40% -> scanned (non-ETF)
--> price data -> shareholding data -> promoter >= 50 & public <= 21 & pledge < 0.1% (~0) -> debt/reserves
+-> price data -> shareholding data -> promoter >= 50 & public <= 21 & pledge <= 12% of promoter shares and not rising vs last quarter (flagged when >= 0.1%) -> debt/reserves
 <= 0.5 (lenders fail) -> TTM sales and PAT >= -2% YoY and PAT > 0 -> within 20% of 52w low ->
 liquidity >= Rs 25 lakh/day -> fall reason not REJECT. EVERY dip-passer must carry a fall
 reason; unclassified names are listed and the run is marked INCOMPLETE. MF/FII % is shown,
@@ -25,7 +25,7 @@ from pathlib import Path
 import openpyxl
 from . import core, triggers
 
-P = dict(im_max=42.0, promoter_min=50.0, public_max=21.0, pledge_max=0.1, de_max=0.5,
+P = dict(im_max=42.0, promoter_min=50.0, public_max=21.0, pledge_max=12.0, pledge_flag=0.1, de_max=0.5,
          growth_min=-2.0, dip_max=20.0, liq_min_lakh=25.0, leg_funds=10000.0, reserve=5000.0,
          leg2_drop=7.0, horizon_days=60, net_pct=5.0, K=triggers.K)
 TIER = {"KEEP": 0, "KEEP-CAUTIOUS": 1, "DRIFT": 2, "CAUTION": 3, "UNCLASSIFIED": 4, "REJECT": 9}
@@ -63,13 +63,31 @@ def derive(s):
     else: s["de"] = s["borrowings"] / s["reserves"] if s.get("reserves") and s["reserves"] > 0 else 99.0
     return s
 
+def pledge_fails(s):
+    """Pledge (% of promoter shares): <= 12% passes, but at/above 0.1% it must be flat or falling vs the
+    previous quarter (SHP XBRL, same source both quarters); an unknown trend fails."""
+    if s.get("pledge") in (None, ""): return []
+    p = float(s["pledge"])
+    if p > P["pledge_max"]: return [f"pledge {p}% > {P['pledge_max']:g}%"]
+    if p < P["pledge_flag"]: return []
+    prev, cur = s.get("pledge_prev"), s.get("pledge_shp", p)
+    if prev is None: return [f"pledge {p}%: previous-quarter trend unverified"]
+    return [f"pledge rising {prev}% -> {cur}%"] if float(cur) > float(prev) else []
+
+def pledge_txt(s):
+    v = s.get("pledge")
+    if v in (None, ""): return "UNVERIFIED"
+    if float(v) < P["pledge_flag"]: return f"{v}% (verified)"
+    tr = f"; prev qtr {s['pledge_prev']}% -> {s.get('pledge_shp', v)}%" if s.get("pledge_prev") is not None else ""
+    return f"FLAG {v}% of promoter shares pledged{tr}"
+
 def checks(s):
     """Return list of failed criteria (empty = pass). Order = funnel order."""
     f = []
     if s.get("promoter") is None or s.get("public") is None: return ["no shareholding data"]
     if s["promoter"] < P["promoter_min"]: f.append(f"promoter {s['promoter']:.1f} < {P['promoter_min']:.0f}")
     if s["public"] > P["public_max"]: f.append(f"public {s['public']:.2f} > {P['public_max']:.0f}")
-    if s.get("pledge") not in (None, "") and float(s["pledge"]) >= P["pledge_max"]: f.append(f"pledge {s['pledge']}%")
+    f += pledge_fails(s)
     own = len(f)
     if s["de"] is None or s["de"] > P["de_max"]: f.append("lender (no borrowings row)" if s["de"] is None else f"debt/res {s['de']:.2f} > {P['de_max']}")
     deb = len(f)
@@ -108,11 +126,29 @@ def run(icici_path, raw_path, reasons_path, positions, funds, net_pct, max_age_h
     meta = raw.get("_meta", {}) if isinstance(raw, dict) else {}
     stocks = raw["stocks"] if isinstance(raw, dict) else raw
     now = now or dt.datetime.now(dt.timezone(dt.timedelta(hours=5, minutes=30)))
-    if meta.get("scraped_at"):
-        age = (now - dt.datetime.fromisoformat(meta["scraped_at"])).total_seconds() / 3600
-        if age > max_age_h: raise SystemExit(f"STALE DATA: scrape is {age:.1f} h old (> {max_age_h} h). Re-scrape the full universe.")
     icici = load_icici(icici_path); reasons = load_reasons(reasons_path)
     held = {p["nse_symbol"]: p for p in positions if int(p.get("qty") or 0) > 0}
+    if isinstance(stocks, dict):   # field-level cache (trading/cache.py): per-group staleness guard
+        from . import cache as C
+        stocks = C.to_stocks(raw)
+        need = set(C.needs_price(raw, icici, positions))
+        uni = {s["symbol"] for s in stocks if s["symbol"] in icici and icici[s["symbol"]]["im"] <= P["im_max"] and not s.get("is_etf")}
+        bad = []
+        for s in stocks:
+            for g in ("fund", "own") if s["symbol"] in uni else ():
+                r = C.stale(g, s["_asof"].get(g), now); r and bad.append(f"{s['symbol']} {g}: {r}")
+            if s.get("pledge") is not None and s["symbol"] in uni:
+                r = C.stale("pledge", s["_asof"].get("pledge"), now); r and bad.append(f"{s['symbol']} pledge: {r}")
+            if s["symbol"] in need:
+                r = C.stale("price", s["_asof"].get("price"), now, max_age_h); r and bad.append(f"{s['symbol']} price: {r}")
+        if bad: raise SystemExit(f"STALE DATA ({len(bad)}): " + "; ".join(bad[:15]) + (" ..." if len(bad) > 15 else "")
+                                 + ". Monthly groups: re-scrape (cache seed); price: cache prices from NSE bulk quotes.")
+        meta = dict(meta, ages=C.age_lines(C.ages(stocks, now, uni), now) + [
+            f"(prices checked for the {len(need)} stocks that pass every non-price rule, plus held; the rest fail on monthly data)"])
+    elif meta.get("scraped_at"):
+        age = (now - dt.datetime.fromisoformat(meta["scraped_at"])).total_seconds() / 3600
+        if age > max_age_h: raise SystemExit(f"STALE DATA: scrape is {age:.1f} h old (> {max_age_h} h). Re-scrape the full universe.")
+        meta = dict(meta, ages=[f"All fields: Screener scrape {meta['scraped_at']} ({age:.1f} h old)"])
     by = {s["symbol"]: derive(s) for s in stocks}
     F = [("ICICI MTF-funded list (unique NSE symbols)", len(icici))]
     u = [sym for sym, v in icici.items() if v["im"] <= P["im_max"]]; F.append((f"Own funds (ICICI IM %) <= {P['im_max']:.0f}%", len(u)))
@@ -123,7 +159,7 @@ def run(icici_path, raw_path, reasons_path, positions, funds, net_pct, max_age_h
     rows = {}
     for x in sh:
         s = by[x]; s.update(icici[x]); s["fails"] = checks(s); rows[x] = s
-    o = [x for x in sh if rows[x]["_stage"] != "ownership"]; F.append((f"Ownership: promoter >= {P['promoter_min']:.0f}%, public <= {P['public_max']:.0f}%, pledge < {P['pledge_max']}%", len(o)))
+    o = [x for x in sh if rows[x]["_stage"] != "ownership"]; F.append((f"Ownership: promoter >= {P['promoter_min']:.0f}%, public <= {P['public_max']:.0f}%, pledge <= {P['pledge_max']:g}% and not rising", len(o)))
     de = [x for x in o if rows[x]["_stage"] not in ("debt",)]; F.append((f"Debt / reserves <= {P['de_max']} (lenders fail)", len(de)))
     g = [x for x in de if not rows[x]["fails"]]; F.append((f"TTM sales and PAT >= {P['growth_min']:.0f}% YoY, PAT positive", len(g)))
     dip = [x for x in g if rows[x]["pct_above_low"] is not None and rows[x]["pct_above_low"] <= P["dip_max"]]; F.append((f"Dip: within {P['dip_max']:.0f}% of 52w low", len(dip)))
@@ -139,7 +175,7 @@ def run(icici_path, raw_path, reasons_path, positions, funds, net_pct, max_age_h
     for x in keep + out:
         s = rows[x]; s.update(leg1(s, s["im"], net_pct))
         s["held"] = f"YES ({held[x]['qty']} sh): add-on only" if x in held else ""
-        s["pledge_txt"] = "0% (verified)" if str(s.get("pledge")) in ("0", "0.0") else ("UNVERIFIED" if s.get("pledge") in (None, "") else f"{s['pledge']}%")
+        s["pledge_txt"] = pledge_txt(s)
     keep.sort(key=lambda x: (TIER[rows[x]["tier"]], rows[x]["pct_above_low"]))
     for i, x in enumerate(keep, 1): rows[x]["rank"] = i
     top5 = [x for x in keep if x not in held and rows[x]["tier"] in ("KEEP", "KEEP-CAUTIOUS")][:5]
@@ -187,7 +223,8 @@ def write(res, outdir, stamp):
              "No stop-losses. Research only; every order needs the account holder's signed approval."]
     if not res["complete"]:
         notes.insert(0, f"INCOMPLETE: unclassified fall reasons {res['uncl']}; ICICI names missing from scrape {len(res['missing'])}: {res['missing'][:40]}")
-    F = [dict(stage=a, n=b) for a, b in res["funnel"]]
+    F = [dict(stage="DATA AGE: " + a, n="") for a in res["meta"].get("ages", [])] + [dict(stage=a, n=b) for a, b in res["funnel"]]
+    notes = ["DATA AGE: " + a for a in res["meta"].get("ages", [])] + notes
     xl = R.table_xlsx(outdir / f"mtf-new-positions-{stamp}.xlsx", [
         ("Funnel", [("stage","Stage"),("n","Stocks left")], F),
         ("Top 5 new positions", COLS, pick(res["top5"])),
@@ -208,11 +245,12 @@ def write(res, outdir, stamp):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--icici", default=str(core.DATA.parent / "broker-mtf" / "icici-mtf-eligible-2026-11-24.xlsx"))
-    ap.add_argument("--raw", required=True); ap.add_argument("--reasons", default=str(core.DATA / "fall-reasons.csv"))
+    ap.add_argument("--raw", default=str(core.DATA / "cache" / "universe.json"), help="cache (default) or a one-off scrape JSON"); ap.add_argument("--reasons", default=str(core.DATA / "fall-reasons.csv"))
     ap.add_argument("--out", default=str(core.DATA.parent / "screens")); ap.add_argument("--net-pct", type=float, default=P["net_pct"])
     ap.add_argument("--max-age-h", type=float, default=18); ap.add_argument("--stamp", default=dt.date.today().isoformat())
     a = ap.parse_args(argv)
     res = run(a.icici, a.raw, a.reasons, triggers.load_positions(), triggers.load_funds(), a.net_pct, a.max_age_h)
+    for line in res["meta"].get("ages", []): print("DATA AGE:", line)
     for st, n in res["funnel"]: print(f"{n:>6}  {st}")
     print("TOP 5:", res["top5"]); print("Available funds:", res["cash"])
     if not res["complete"]: print("INCOMPLETE ->", "unclassified:", res["uncl"], "| missing from scrape:", len(res["missing"]))

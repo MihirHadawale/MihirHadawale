@@ -77,10 +77,14 @@ def test_screen_funnel_and_rules(tmp_path):
     counts = [n for _, n in res["funnel"]]
     assert counts == [11, 10, 10, 10, 10, 8, 7, 6, 5, 4, 3]   # EDGE (IM 41.5%) passes the <=42% cut, HIIM (45%) does not
     assert screen.P["im_max"] == 42.0
-    assert screen.P["pledge_max"] == 0.1  # "~0%": 0.01% passes, 0.60% fails
+    assert screen.P["pledge_max"] == 12.0 and screen.P["pledge_flag"] == 0.1
     s = {"promoter": 60, "public": 10, "pledge": 0.01, "de": 0.1, "sales_yoy": 5, "pat_yoy": 5, "pat_ttm": 10}
-    assert not screen.checks(s)
-    assert screen.checks({**s, "pledge": 0.6}) == ["pledge 0.6%"]
+    assert not screen.checks(s) and screen.pledge_txt(s).endswith("(verified)")          # < 0.1%: pass, no flag
+    assert screen.checks({**s, "pledge": 12.4}) == ["pledge 12.4% > 12%"]                 # above the cap
+    assert not screen.checks({**s, "pledge": 4.12, "pledge_prev": 8.14, "pledge_shp": 4.12})  # falling: pass
+    assert screen.pledge_txt({**s, "pledge": 4.12, "pledge_prev": 8.14}).startswith("FLAG")
+    assert screen.checks({**s, "pledge": 10.07, "pledge_prev": 9.92, "pledge_shp": 10.11})[0].startswith("pledge rising")
+    assert "unverified" in screen.checks({**s, "pledge": 0.6})[0]                          # trend unknown: fail
     assert res["out"] == ["REJ"] and "NEW" in res["uncl"] and not res["complete"]
     assert res["top5"] == ["GOOD"]                       # held excluded, unclassified not in top 5
     g = res["rows"]["GOOD"]
@@ -94,3 +98,17 @@ def test_screen_refuses_stale(tmp_path):
     p, raw, rs = _fixture(tmp_path)
     d = json.loads(raw.read_text()); d["_meta"]["scraped_at"] = "2026-01-01T08:00:00+05:30"; raw.write_text(json.dumps(d))
     with pytest.raises(SystemExit): screen.run(p, raw, rs, [], {}, 5)
+
+def test_cache_field_ages_and_daily_roll():
+    from trading import cache as C
+    IST = C.IST; now = dt.datetime(2026, 12, 7, 8, 30, tzinfo=IST)          # Monday pre-market
+    assert C.stale("price", "2026-12-04T15:30:00+05:30", now) is None          # Friday close is the last session
+    assert C.stale("price", "2026-12-03T15:30:00+05:30", now)                  # Thursday close is stale
+    assert C.stale("fund", "2026-11-05T10:00:00+05:30", now) is None           # 32 days: ok
+    assert C.stale("own", "2026-11-01T10:00:00+05:30", now)                    # 36 days: stale
+    c = {"stocks": {"X": {"price": 100, "high52": 150, "low52": 90, "avg_traded_lakh": 100.0, "_asof": {}}}}
+    C.roll_prices(c, [{"symbol": "X", "close": 85, "high": 88, "low": 84, "volume": 100000, "date": "2026-12-04"}])
+    e = c["stocks"]["X"]
+    assert e["price"] == 85 and e["low52"] == 84 and e["high52"] == 150
+    assert e["avg_traded_lakh"] == round(100 + (85 * 100000 / 1e5 - 100) / 30, 1)
+    assert e["_asof"]["price"] == "2026-12-04T15:30:00+05:30"

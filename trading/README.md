@@ -6,7 +6,13 @@ Account-specific findings and known-figure tests are in that private folder too.
 
 ```
 pip install -r trading/requirements.txt
-python -m trading.screen --raw <trading-data>/raw/screener-<date>.json   # full-universe screen
+# Screen data (trading/cache.py): monthly = fundamentals, ownership, pledge (Screener scrape + NSE filings, browser);
+# daily = price, 52w range, liquidity from NSE bhavcopy bulk quotes (no browser). One run a day, pre-market.
+python -m trading.cache seed --raw <scrape>.json [--pledge p.json]      # monthly (<= 35 days old or the screen refuses)
+python -m trading.cache symbols                                         # daily: symbols needing a price (in 50s)
+python -m trading.cache prices --quotes <bulk-quote rows>.json          # daily: roll quotes into the cache
+python -m trading.screen                                                # full-universe screen from the cache;
+                                                                        # data age per field group printed first
 python -m trading.targets [--include-buy-stt]                            # one price per stock
 python -m trading.interest --today <date> --out x.xlsx                  # per-lot interest
 python -m trading.pnl --today <date>                                    # rule-13 P&L + dashboard
@@ -36,7 +42,7 @@ All scripts are read-only planners: none places an order, GTT or margin action.
 |---|---|---|
 | 1 | Full ICICI MTF universe every screen, fresh data, funnel count at each stage, no silent narrowing | `screen.run`: funnel; names missing from scrape listed; run marked INCOMPLETE; scrape > 18 h old → hard stop |
 | 2 | Own funds (ICICI IM %) ≤ 42% (≥ 2.38x; raised from 40% on 3 Dec) | `screen.P.im_max` |
-| 3 | Promoter ≥ ~50%, public ≤ 21%, pledge ~0, i.e. < 0.1% of promoter shares (NSE Pledged Data / SHP XBRL); unverified pledge labelled | `screen.P.pledge_max`, `screen.checks`, `pledge_txt` |
+| 3 | Promoter ≥ ~50%, public ≤ 21%, pledge ≤ 12% of promoter shares (NSE Pledged Data) AND flat/falling vs previous quarter (SHP XBRL; unknown trend fails); any pledge ≥ 0.1% is FLAGGED in the picks (set 3 Dec); unverified pledge labelled | `screen.P.pledge_max`, `pledge_flag`, `screen.pledge_fails`, `pledge_txt` |
 | 4 | Debt ÷ reserves ≤ 0.5; lenders fail | `screen.checks` |
 | 5 | TTM sales and PAT flat/up (≥ −2% YoY), PAT positive | `screen.checks` |
 | 6 | Dip: within 20% of 52w low; % above low / % off high shown | `screen.P.dip_max`, `derive` |
