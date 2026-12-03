@@ -56,14 +56,15 @@ def test_trigger_gap_and_topup():
 def _fixture(tmp_path):
     wb = openpyxl.Workbook(); ws = wb.active; ws.title = "MTF funded"
     ws.append(["ICICI code", "NSE symbol", "m", "Company", "Y", "IM", "2nd"])
-    for s, im in [("GOOD", 31), ("HIIM", 45), ("EDGE", 41.5), ("OWN", 30), ("DEBT", 30), ("FALL", 30), ("HIGH", 30), ("ILLQ", 30), ("REJ", 30), ("NEW", 30), ("HELD", 30)]:
+    for s, im in [("GOOD", 31), ("HIIM", 45), ("EDGE", 41.5), ("OWN", 30), ("DEBT", 30), ("FALL", 30), ("HIGH", 30), ("ILLQ", 30), ("REJ", 30), ("NEW", 30), ("HELD", 30), ("BANK", 30), ("ICR", 30)]:
         ws.append([s, s, "code", s, "Y", im, im + 9])
     p = tmp_path / "icici.xlsx"; wb.save(p)
     base = dict(price=100, high52=150, low52=90, mcap=1000, promoter=60, public=15, fii_dii=10, pledge=0, borrowings=10, reserves=100,
-                sales_ttm=110, sales_ttm_prev=100, pat_ttm=11, pat_ttm_prev=10, avg_traded_lakh=100, basis="consolidated", sector="X")
+                sales_ttm=110, sales_ttm_prev=100, pat_ttm=11, pat_ttm_prev=10, avg_traded_lakh=100, basis="consolidated", sector="X",
+                eq=10, int4=1, pbt4=20, cash=None, fin=0)
     st = []
     for s, ov in [("GOOD", {}), ("HIIM", {}), ("EDGE", dict(public=30)), ("OWN", dict(public=30)), ("DEBT", dict(borrowings=80)), ("FALL", dict(pat_ttm=8)),
-                  ("HIGH", dict(low52=60)), ("ILLQ", dict(avg_traded_lakh=10)), ("REJ", {}), ("NEW", {}), ("HELD", {})]:
+                  ("HIGH", dict(low52=60)), ("ILLQ", dict(avg_traded_lakh=10)), ("REJ", {}), ("NEW", {}), ("HELD", {}), ("BANK", dict(fin=1)), ("ICR", dict(int4=10, pbt4=10))]:
         st.append(dict(base, symbol=s, **ov))
     raw = tmp_path / "raw.json"; raw.write_text(json.dumps({"_meta": {"scraped_at": dt.datetime.now(dt.timezone(dt.timedelta(hours=5, minutes=30))).isoformat()}, "stocks": st}))
     rs = tmp_path / "reasons.csv"
@@ -75,10 +76,15 @@ def test_screen_funnel_and_rules(tmp_path):
     pos = [dict(stock="HELD", nse_symbol="HELD", qty="5", portfolio_avg="100", product="MTF")]
     res = screen.run(p, raw, rs, pos, {"cash_limit": (50000.0, "ICICI", "now")}, 5)
     counts = [n for _, n in res["funnel"]]
-    assert counts == [11, 10, 10, 10, 10, 8, 7, 6, 5, 4, 3]   # EDGE (IM 41.5%) passes the <=42% cut, HIIM (45%) does not
-    assert screen.P["im_max"] == 42.0
+    # EDGE (IM 41.5%) passes the <=42% cut, HIIM (45%) does not; BANK excluded; DEBT (D/E 0.73) and ICR (cover 2x) fail
+    assert counts == [13, 12, 12, 12, 12, 11, 9, 7, 6, 5, 4, 3]
+    assert screen.P["im_max"] == 42.0 and screen.P["de_max"] == 0.55 and screen.P["icr_min"] == 3.0
+    d = screen.derive(dict(borrowings=0, eq=10, reserves=90, int4=0, pbt4=5, cash=50))
+    assert d["debt_free"] and d["icr"] == float("inf") and d["bs_mark"].startswith("GREEN")
+    d = screen.derive(dict(borrowings=100, eq=10, reserves=190, int4=5, pbt4=10, cash=120))
+    assert d["de"] == 0.5 and d["icr"] == 3.0 and d["bs_mark"].startswith("net cash")
     assert screen.P["pledge_max"] == 10.5 and screen.P["pledge_flag"] == 0.1
-    s = {"promoter": 60, "public": 10, "pledge": 0.01, "de": 0.1, "sales_yoy": 5, "pat_yoy": 5, "pat_ttm": 10}
+    s = {"promoter": 60, "public": 10, "pledge": 0.01, "de": 0.1, "icr": 10, "sales_yoy": 5, "pat_yoy": 5, "pat_ttm": 10}
     assert not screen.checks(s) and screen.pledge_txt(s).endswith("(verified)")          # < 0.1%: pass, no flag
     assert screen.checks({**s, "pledge": 12.4}) == ["pledge 12.4% > 10.5%"]                 # above the cap
     assert not screen.checks({**s, "pledge": 4.12, "pledge_prev": 8.14, "pledge_shp": 4.12})  # falling: pass

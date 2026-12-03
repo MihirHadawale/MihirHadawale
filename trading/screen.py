@@ -9,7 +9,7 @@ The raw file's scrape time is printed and stored; the script REFUSES data older 
 (default 18 h) so stale data can't be reused silently.
 
 Funnel (counts at each stage): ICICI MTF-funded -> own funds (IM %) <= 40% -> scanned (non-ETF)
--> price data -> shareholding data -> promoter >= 50 & public <= 21 & pledge <= 10.5% of promoter shares (10% + 0.5% tolerance) and not rising vs last quarter (flagged when >= 0.1%) -> debt/reserves
+-> price data -> shareholding data -> promoter >= 50 & public <= 21 & pledge <= 10.5% of promoter shares (10% + 0.5% tolerance) and not rising vs last quarter (flagged when >= 0.1%) -> banks/NBFCs out -> debt/equity
 <= 0.5 (lenders fail) -> TTM sales and PAT >= -2% YoY and PAT > 0 -> within 20% of 52w low ->
 liquidity >= Rs 25 lakh/day -> fall reason not REJECT. EVERY dip-passer must carry a fall
 reason; unclassified names are listed and the run is marked INCOMPLETE. MF/FII % is shown,
@@ -25,7 +25,7 @@ from pathlib import Path
 import openpyxl
 from . import core, triggers
 
-P = dict(im_max=42.0, promoter_min=50.0, public_max=21.0, pledge_max=10.5, pledge_flag=0.1, de_max=0.5,
+P = dict(im_max=42.0, promoter_min=50.0, public_max=21.0, pledge_max=10.5, pledge_flag=0.1, de_max=0.55, icr_min=3.0, fortress=1.4,
          growth_min=-2.0, dip_max=20.0, liq_min_lakh=25.0, leg_funds=10000.0, reserve=5000.0,
          leg2_drop=7.0, horizon_days=60, net_pct=5.0, K=triggers.K)
 TIER = {"KEEP": 0, "KEEP-CAUTIOUS": 1, "DRIFT": 2, "CAUTION": 3, "UNCLASSIFIED": 4, "REJECT": 9}
@@ -59,8 +59,16 @@ def derive(s):
     s["pct_off_high"] = (1 - s["price"] / s["high52"]) * 100 if s.get("price") and s.get("high52") else None
     s["sales_yoy"] = yoy(s.get("sales_ttm"), s.get("sales_ttm_prev"))
     s["pat_yoy"] = yoy(s.get("pat_ttm"), s.get("pat_ttm_prev"))
-    if s.get("is_lender") or s.get("borrowings") is None: s["de"] = None
-    else: s["de"] = s["borrowings"] / s["reserves"] if s.get("reserves") and s["reserves"] > 0 else 99.0
+    s["lender"] = bool(s.get("is_lender") or s.get("fin"))          # banks / NBFCs / HFCs: excluded from the screen
+    b, eq = s.get("borrowings"), (s.get("eq") or 0) + (s.get("reserves") or 0)
+    s["de"] = None if b is None or s.get("eq") is None else (b / eq if eq > 0 else 99.0)          # debt / (equity capital + reserves)
+    i4, p4 = s.get("int4"), s.get("pbt4")
+    s["debt_free"] = b is not None and b <= 0
+    s["icr"] = None if p4 is None else ((p4 + (i4 or 0)) / i4 if i4 and i4 > 0 else float("inf"))  # EBIT / interest, TTM; no interest = pass
+    c = s.get("cash")
+    s["cash_debt"] = None if c is None or b is None else (c / b if b > 0 else float("inf"))
+    s["bs_mark"] = ("" if s["cash_debt"] is None else "GREEN fortress (cash >= 1.4x debt)" if s["cash_debt"] >= P["fortress"]
+                    else "net cash (cash >= debt)" if s["cash_debt"] >= 1 else "")
     return s
 
 def pledge_fails(s):
@@ -89,7 +97,12 @@ def checks(s):
     if s["public"] > P["public_max"]: f.append(f"public {s['public']:.2f} > {P['public_max']:.0f}")
     f += pledge_fails(s)
     own = len(f)
-    if s["de"] is None or s["de"] > P["de_max"]: f.append("lender (no borrowings row)" if s["de"] is None else f"debt/res {s['de']:.2f} > {P['de_max']}")
+    if s.get("lender"): f.append("bank/NBFC (excluded)")
+    elif s.get("de") is None: f.append("no equity/borrowings data")
+    else:
+        if s["de"] > P["de_max"]: f.append(f"debt/equity {s['de']:.2f} > {P['de_max']}")
+        if not s.get("debt_free") and (s.get("icr") is None or s["icr"] < P["icr_min"]):
+            f.append("interest cover unknown" if s.get("icr") is None else f"interest cover {s['icr']:.1f}x < {P['icr_min']:g}x")
     deb = len(f)
     if s["sales_yoy"] is None or s["sales_yoy"] < P["growth_min"]: f.append(f"sales {s['sales_yoy']}% < {P['growth_min']:.0f}")
     if s["pat_yoy"] is None or s["pat_yoy"] < P["growth_min"]: f.append(f"PAT {s['pat_yoy'] if s['pat_yoy'] is None else round(s['pat_yoy'],1)}% < {P['growth_min']:.0f}")
@@ -155,12 +168,13 @@ def run(icici_path, raw_path, reasons_path, positions, funds, net_pct, max_age_h
     missing = [sym for sym in u if sym not in by]
     sc = [sym for sym in u if sym in by and not by[sym].get("is_etf")]; F.append(("Scanned on Screener (ETFs/funds excluded)", len(sc)))
     pr = [x for x in sc if by[x].get("price")]; F.append(("With price data", len(pr)))
-    sh = [x for x in pr if by[x].get("promoter") is not None]; F.append(("With shareholding data", len(sh)))
+    sh0 = [x for x in pr if by[x].get("promoter") is not None]; F.append(("With shareholding data", len(sh0)))
+    sh = [x for x in sh0 if not by[x]["lender"]]; F.append(("Banks / NBFCs / HFCs excluded", len(sh)))
     rows = {}
     for x in sh:
         s = by[x]; s.update(icici[x]); s["fails"] = checks(s); rows[x] = s
     o = [x for x in sh if rows[x]["_stage"] != "ownership"]; F.append((f"Ownership: promoter >= {P['promoter_min']:.0f}%, public <= {P['public_max']:.0f}%, pledge <= {P['pledge_max']:g}% and not rising", len(o)))
-    de = [x for x in o if rows[x]["_stage"] not in ("debt",)]; F.append((f"Debt / reserves <= {P['de_max']} (lenders fail)", len(de)))
+    de = [x for x in o if rows[x]["_stage"] not in ("debt",)]; F.append((f"Debt/equity <= {P['de_max']} and interest cover >= {P['icr_min']:g}x (debt-free passes)", len(de)))
     g = [x for x in de if not rows[x]["fails"]]; F.append((f"TTM sales and PAT >= {P['growth_min']:.0f}% YoY, PAT positive", len(g)))
     dip = [x for x in g if rows[x]["pct_above_low"] is not None and rows[x]["pct_above_low"] <= P["dip_max"]]; F.append((f"Dip: within {P['dip_max']:.0f}% of 52w low", len(dip)))
     liq = [x for x in dip if (rows[x].get("avg_traded_lakh") or 0) >= P["liq_min_lakh"]]; F.append((f"Liquidity >= Rs {P['liq_min_lakh']:.0f} lakh/day", len(liq)))
@@ -177,7 +191,8 @@ def run(icici_path, raw_path, reasons_path, positions, funds, net_pct, max_age_h
         s["held"] = f"YES ({held[x]['qty']} sh): add-on only" if x in held else ""
         s["pledge_txt"] = pledge_txt(s)
     pledged = lambda x: float(rows[x].get("pledge") or 0) >= P["pledge_flag"]   # pledged names rank below unpledged in the same tier
-    keep.sort(key=lambda x: (TIER[rows[x]["tier"]], pledged(x), rows[x]["pct_above_low"]))
+    cashrank = lambda x: 0 if (rows[x].get("cash_debt") or 0) >= P["fortress"] else (1 if (rows[x].get("cash_debt") or 0) >= 1 else 2)
+    keep.sort(key=lambda x: (TIER[rows[x]["tier"]], pledged(x), cashrank(x), rows[x]["pct_above_low"]))
     for i, x in enumerate(keep, 1): rows[x]["rank"] = i
     top5 = [x for x in keep if x not in held and rows[x]["tier"] in ("KEEP", "KEEP-CAUTIOUS")][:5]
     held_rev = []
@@ -198,7 +213,7 @@ def run(icici_path, raw_path, reasons_path, positions, funds, net_pct, max_age_h
 
 COLS = [("rank","Rank"),("symbol","Symbol"),("sector","Sector"),("held","Held"),("price","Price"),("high52","52w high"),("low52","52w low"),
         ("pct_above_low","% above 52w low"),("pct_off_high","% off 52w high"),("mcap","Mcap ₹ Cr"),("avg_traded_lakh","Avg traded ₹ lakh/day"),
-        ("promoter","Promoter %"),("public","Public %"),("fii_dii","FII+DII % (info only)"),("pledge_txt","Pledge"),("de","Debt÷Reserves"),
+        ("promoter","Promoter %"),("public","Public %"),("fii_dii","FII+DII % (info only)"),("pledge_txt","Pledge"),("de","Debt÷Equity"),("icr","Interest cover x"),("cash_debt","Cash÷Debt"),("bs_mark","Balance sheet"),
         ("sales_yoy","TTM sales YoY %"),("pat_yoy","TTM PAT YoY %"),("basis","Data basis"),("reason","Reason for fall"),("call","Call"),
         ("reason_source","Reason source"),("im","ICICI IM %"),("second","ICICI 2nd value %"),("leg1_funds","Leg 1 own funds ₹"),("qty","Leg 1 qty"),
         ("position","Leg 1 position ₹"),("margin_used","Leg 1 margin used ₹"),("leg2_level","Leg 2 level ₹ (−7% placeholder)"),
@@ -207,7 +222,7 @@ COLS = [("rank","Rank"),("symbol","Symbol"),("sector","Sector"),("held","Held"),
         ("m25","Margin → trigger −25% ₹"),("horizon","Horizon"),("breakeven","Break-even move %"),("net_pct","Net target % (account holder sets)"),
         ("target","Target price ₹"),("gross_move","Gross move needed %"),("net_profit","Net profit at target ₹")]
 HELD_COLS = [("symbol","Symbol"),("qty","Qty"),("avg","ICICI avg"),("price","Price"),("vs_avg","Vs avg %"),("pct_above_low","% above low"),
-             ("pct_off_high","% off high"),("promoter","Promoter %"),("public","Public %"),("de","Debt/Res"),("sales_yoy","Sales YoY %"),
+             ("pct_off_high","% off high"),("promoter","Promoter %"),("public","Public %"),("de","Debt/Equity"),("sales_yoy","Sales YoY %"),
              ("pat_yoy","PAT YoY %"),("screen","Screen today")]
 
 def write(res, outdir, stamp):
@@ -219,7 +234,7 @@ def write(res, outdir, stamp):
              f"Available funds: cash limit ₹{res['cash'][0]} ({res['cash'][1]}, {res['cash'][2]}) = {int((res['cash'][0] or 0)//25000)} new stock(s) fully funded at ₹25k each (10k+10k+5k).",
              "SIZING: leg 1 ₹10k own funds (40%), leg 2 ₹10k on a further dip (40%; level set by account holder), ₹5k top-up reserve (20%). Qty = floor(10,000 / (price × ICICI IM %)).",
              f"Trigger est = {P['K']} × funded/qty (calibrated on the first real Add Margin). Replace with ICICI's figure after buying.",
-             "Ranking: tier KEEP > KEEP-CAUTIOUS > DRIFT > CAUTION, then unpledged before pledged (>= 0.1%), then deepest dip (lowest % above 52w low). Top 5 excludes held stocks.",
+             "Ranking: tier KEEP > KEEP-CAUTIOUS > DRIFT > CAUTION, then unpledged before pledged (>= 0.1%), then GREEN fortress > net cash > other, then deepest dip (lowest % above 52w low). Top 5 excludes held stocks.",
              "Costs: Prime 4999 brokerage 0.10% ×2, STT 0.1% ×2, stamp, exch, GST, DP ₹20, pledge ₹25 ×2 (+GST), interest 10.99% on funded for the horizon.",
              "No stop-losses. Research only; every order needs the account holder's signed approval."]
     if not res["complete"]:

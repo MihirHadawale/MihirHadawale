@@ -26,7 +26,8 @@ from . import core
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 CACHE = core.DATA / "cache" / "universe.json"
 GROUPS = {
-    "fund": ["basis", "mcap", "sector", "sales_ttm", "sales_ttm_prev", "pat_ttm", "pat_ttm_prev", "borrowings", "reserves", "is_lender", "is_etf"],
+    "fund": ["basis", "mcap", "sector", "sales_ttm", "sales_ttm_prev", "pat_ttm", "pat_ttm_prev", "borrowings", "reserves", "is_lender", "is_etf",
+             "eq", "cash", "inv", "int4", "pbt4", "fin"],
     "own": ["promoter", "public", "fii_dii"],
     "pledge": ["pledge", "pledge_prev", "pledge_shp"],
     "price": ["price", "high52", "low52", "avg_traded_lakh"],

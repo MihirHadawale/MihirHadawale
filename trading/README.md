@@ -43,7 +43,10 @@ All scripts are read-only planners: none places an order, GTT or margin action.
 | 1 | Full ICICI MTF universe every screen, fresh data, funnel count at each stage, no silent narrowing | `screen.run`: funnel; names missing from scrape listed; run marked INCOMPLETE; scrape > 18 h old → hard stop |
 | 2 | Own funds (ICICI IM %) ≤ 42% (≥ 2.38x; raised from 40% on 3 Dec) | `screen.P.im_max` |
 | 3 | Promoter ≥ ~50%, public ≤ 21%, pledge ≤ 10.5% of promoter shares (10% + 0.5% tolerance) (NSE Pledged Data) AND flat/falling vs previous quarter (SHP XBRL; unknown trend fails); any pledge ≥ 0.1% is FLAGGED in the picks and ranks below unpledged names in the same tier (set 3 Dec); unverified pledge labelled | `screen.P.pledge_max`, `pledge_flag`, `screen.pledge_fails`, `pledge_txt` |
-| 4 | Debt ÷ reserves ≤ 0.5; lenders fail | `screen.checks` |
+| 4 | Banks / NBFCs / HFCs excluded (Screener 'Financing Profit' row or no borrowings row) | `screen.derive` (`lender`), funnel stage |
+| 4a | Debt ÷ equity (equity capital + reserves) ≤ 0.55 — hard filter (3 Dec, replaced debt ÷ reserves ≤ 0.5) | `screen.P.de_max`, `screen.checks` |
+| 4b | Interest cover (TTM EBIT = PBT + interest, ÷ interest) ≥ 3x — hard filter; debt-free / no interest passes | `screen.P.icr_min` |
+| 4c | NOT a filter: cash ≥ 1.4x debt = GREEN "fortress"; cash ≥ debt = "net cash"; both rank higher within a tier. Cash = Screener 'Cash Equivalents' (liquid investments are not split out there, so the mark is conservative) | `screen.P.fortress`, `bs_mark`, ranking |
 | 5 | TTM sales and PAT flat/up (≥ −2% YoY), PAT positive | `screen.checks` |
 | 6 | Dip: within 20% of 52w low; % above low / % off high shown | `screen.P.dip_max`, `derive` |
 | 7 | Liquidity ≥ ₹25 lakh/day | `screen.P.liq_min_lakh` |
