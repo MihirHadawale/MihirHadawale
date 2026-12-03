@@ -178,6 +178,7 @@ def write(res, outdir, stamp):
     outdir = Path(outdir); outdir.mkdir(parents=True, exist_ok=True)
     rows = res["rows"]; pick = lambda xs: [dict(rows[x], symbol=x) for x in xs]
     notes = [f"DATA: Screener scrape {res['meta'].get('scraped_at','(no timestamp)')}; prices = {res['meta'].get('price_basis','see scrape')}.",
+             f"PLEDGE: {res['meta'].get('pledge_source', 'not verified in this run (UNVERIFIED in the Pledge column)')}",
              f"Available funds: cash limit ₹{res['cash'][0]} ({res['cash'][1]}, {res['cash'][2]}) = {int((res['cash'][0] or 0)//25000)} new stock(s) fully funded at ₹25k each (10k+10k+5k).",
              "SIZING: leg 1 ₹10k own funds (40%), leg 2 ₹10k on a further dip (40%; level set by account holder), ₹5k top-up reserve (20%). Qty = floor(10,000 / (price × ICICI IM %)).",
              f"Trigger est = {P['K']} × funded/qty (calibrated on the first real Add Margin). Replace with ICICI's figure after buying.",
