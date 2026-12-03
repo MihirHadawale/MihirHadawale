@@ -1,0 +1,91 @@
+"""Rule unit tests on synthetic data (no account data)."""
+import datetime as dt, json, math, openpyxl, pytest
+from trading import core, targets, triggers, screen
+
+def test_rate_in_force_each_day():
+    assert core.mtf_rate(dt.date(2026, 11, 26)) == 0.1799
+    assert core.mtf_rate(dt.date(2026, 11, 27)) == 0.1099
+    assert core.brokerage_rate(dt.date(2026, 11, 26)) == 0.0022
+
+def test_interest_splits_across_plan_change():
+    l = core.Lot("x", "S", "S", "S", "MTF", 100, 100.0, dt.date(2026, 11, 25), 30.0, "open")
+    it = core.lot_interest(l, dt.date(2026, 11, 29))
+    assert it["days"] == {0.1799: 2, 0.1099: 2}
+    assert it["interest"] == pytest.approx(7000 * (0.1799 * 2 + 0.1099 * 2) / 365)
+
+def test_extra_margin_lowers_funded():
+    l = core.Lot("x", "S", "S", "S", "MTF", 50, 500.0, dt.date(2026, 12, 3), 30.0, "open", extra_margin=200)
+    assert l.funded == pytest.approx(50 * 500 * 0.7 - 200)
+
+@pytest.mark.parametrize("p,exp", [(72.455, 72.46), (460.81, 460.85), (2892.81, 2892.9), (5000.1, 5000.5)])
+def test_tick_rounds_up(p, exp):
+    assert core.ceil_tick(p) == exp
+
+def test_target_hits_net_pct_and_has_rule12_fields():
+    l = core.Lot("x", "S", "S", "S", "MTF", 10, 1000.0, dt.date(2026, 12, 1), 30.0, "open")
+    r = targets.solve("S", 10, 1001.37, 5, [l], "2027-01-02")
+    assert r["net_pct"] >= 5.0 and r["net_pct"] < 5.2
+    for k in ("qty", "avg", "cost", "price", "sale", "gross", "gross_pct", "interest", "other", "total_cost", "net", "net_pct", "exit"):
+        assert k in r
+
+def test_cumulative_includes_closed_lots():
+    lots = [core.Lot("a", "S", "S", "S", "MTF", 10, 100.0, dt.date(2026, 12, 1), 30.0, "sold", 130.0, dt.date(2026, 12, 2)),
+            core.Lot("b", "S", "S", "S", "MTF", 10, 100.0, dt.date(2026, 12, 1), 30.0, "open")]
+    cyc = targets.cycle_lots(lots, "S"); closed = [l for l in cyc if l.status == "sold"]
+    rn = targets.realised_net(closed[0])
+    with_c = targets.solve("S", 10, 100.0, 5, [lots[1]], "2027-01-02", closed_realised=rn, closed_cost=1000)
+    alone = targets.solve("S", 10, 100.0, 5, [lots[1]], "2027-01-02")
+    assert with_c["price"] < alone["price"]          # the realised gain on the closed lot counts toward the target
+    assert with_c["cum_net"] >= 0.05 * 2000 - 1
+
+def test_cycle_resets_when_flat():
+    lots = [core.Lot("a", "S", "S", "S", "MTF", 10, 100.0, dt.date(2026, 11, 1), 30.0, "sold", 110.0, dt.date(2026, 11, 5)),
+            core.Lot("b", "S", "S", "S", "MTF", 10, 100.0, dt.date(2026, 12, 1), 30.0, "open")]
+    assert [l.lot_id for l in targets.cycle_lots(lots, "S")] == ["b"]
+
+def test_trigger_gap_and_topup():
+    pos = [dict(stock="O", nse_symbol="O", product="MTF", qty="50", ltp="500", icici_trigger="480", buffer_pct="6")]
+    lots = [core.Lot("o", "O", "O", "O", "MTF", 50, 500.0, dt.date(2026, 12, 3), 30.0, "open", extra_margin=200)]
+    r = triggers.analyse(pos, lots)[0]
+    assert r["gap_pct"] == pytest.approx((500 - 480) / 500 * 100)
+    assert r["status"] == "TOP-UP"
+    assert r["topup_needed"] == pytest.approx(50 * (480 - 0.94 * 500) / triggers.K)
+    assert r["loss_10"] == pytest.approx(50 * 500 * 0.1) and r["m25"] > r["m20"] > r["m15"]
+
+
+def _fixture(tmp_path):
+    wb = openpyxl.Workbook(); ws = wb.active; ws.title = "MTF funded"
+    ws.append(["ICICI code", "NSE symbol", "m", "Company", "Y", "IM", "2nd"])
+    for s, im in [("GOOD", 31), ("HIIM", 45), ("OWN", 30), ("DEBT", 30), ("FALL", 30), ("HIGH", 30), ("ILLQ", 30), ("REJ", 30), ("NEW", 30), ("HELD", 30)]:
+        ws.append([s, s, "code", s, "Y", im, im + 9])
+    p = tmp_path / "icici.xlsx"; wb.save(p)
+    base = dict(price=100, high52=150, low52=90, mcap=1000, promoter=60, public=15, fii_dii=10, pledge=0, borrowings=10, reserves=100,
+                sales_ttm=110, sales_ttm_prev=100, pat_ttm=11, pat_ttm_prev=10, avg_traded_lakh=100, basis="consolidated", sector="X")
+    st = []
+    for s, ov in [("GOOD", {}), ("HIIM", {}), ("OWN", dict(public=30)), ("DEBT", dict(borrowings=80)), ("FALL", dict(pat_ttm=8)),
+                  ("HIGH", dict(low52=60)), ("ILLQ", dict(avg_traded_lakh=10)), ("REJ", {}), ("NEW", {}), ("HELD", {})]:
+        st.append(dict(base, symbol=s, **ov))
+    raw = tmp_path / "raw.json"; raw.write_text(json.dumps({"_meta": {"scraped_at": dt.datetime.now(dt.timezone(dt.timedelta(hours=5, minutes=30))).isoformat()}, "stocks": st}))
+    rs = tmp_path / "reasons.csv"
+    rs.write_text("symbol,reason,call,source,date\nGOOD,result miss,KEEP (result miss),x,d\nREJ,promoter selling,REJECT (promoter selling),x,d\nHELD,q,KEEP (q),x,d\n")
+    return p, raw, rs
+
+def test_screen_funnel_and_rules(tmp_path):
+    p, raw, rs = _fixture(tmp_path)
+    pos = [dict(stock="HELD", nse_symbol="HELD", qty="5", portfolio_avg="100", product="MTF")]
+    res = screen.run(p, raw, rs, pos, {"cash_limit": (50000.0, "ICICI", "now")}, 5)
+    counts = [n for _, n in res["funnel"]]
+    assert counts == [10, 9, 9, 9, 9, 8, 7, 6, 5, 4, 3]
+    assert res["out"] == ["REJ"] and "NEW" in res["uncl"] and not res["complete"]
+    assert res["top5"] == ["GOOD"]                       # held excluded, unclassified not in top 5
+    g = res["rows"]["GOOD"]
+    assert g["qty"] == math.floor(10000 / (100 * 0.31)) and g["reserve"] == 5000
+    assert "HELD" in [h["symbol"] for h in res["held"]] and res["rows"]["HELD"]["held"].startswith("YES")
+    assert not any("stop" in c[0].lower() for c in screen.COLS)
+    screen.write(res, tmp_path / "out", "t")
+    assert (tmp_path / "out" / "mtf-new-positions-t.pdf").exists()
+
+def test_screen_refuses_stale(tmp_path):
+    p, raw, rs = _fixture(tmp_path)
+    d = json.loads(raw.read_text()); d["_meta"]["scraped_at"] = "2026-01-01T08:00:00+05:30"; raw.write_text(json.dumps(d))
+    with pytest.raises(SystemExit): screen.run(p, raw, rs, [], {}, 5)
