@@ -9,7 +9,7 @@ The raw file's scrape time is printed and stored; the script REFUSES data older 
 (default 18 h) so stale data can't be reused silently.
 
 Funnel (counts at each stage): ICICI MTF-funded -> own funds (IM %) <= 40% -> scanned (non-ETF)
--> price data -> shareholding data -> promoter >= 50 & public <= 21 & pledge ~0 -> debt/reserves
+-> price data -> shareholding data -> promoter >= 50 & public <= 21 & pledge < 0.1% (~0) -> debt/reserves
 <= 0.5 (lenders fail) -> TTM sales and PAT >= -2% YoY and PAT > 0 -> within 20% of 52w low ->
 liquidity >= Rs 25 lakh/day -> fall reason not REJECT. EVERY dip-passer must carry a fall
 reason; unclassified names are listed and the run is marked INCOMPLETE. MF/FII % is shown,
@@ -25,7 +25,7 @@ from pathlib import Path
 import openpyxl
 from . import core, triggers
 
-P = dict(im_max=42.0, promoter_min=50.0, public_max=21.0, pledge_max=0.0, de_max=0.5,
+P = dict(im_max=42.0, promoter_min=50.0, public_max=21.0, pledge_max=0.1, de_max=0.5,
          growth_min=-2.0, dip_max=20.0, liq_min_lakh=25.0, leg_funds=10000.0, reserve=5000.0,
          leg2_drop=7.0, horizon_days=60, net_pct=5.0, K=triggers.K)
 TIER = {"KEEP": 0, "KEEP-CAUTIOUS": 1, "DRIFT": 2, "CAUTION": 3, "UNCLASSIFIED": 4, "REJECT": 9}
@@ -69,7 +69,7 @@ def checks(s):
     if s.get("promoter") is None or s.get("public") is None: return ["no shareholding data"]
     if s["promoter"] < P["promoter_min"]: f.append(f"promoter {s['promoter']:.1f} < {P['promoter_min']:.0f}")
     if s["public"] > P["public_max"]: f.append(f"public {s['public']:.2f} > {P['public_max']:.0f}")
-    if s.get("pledge") not in (None, "") and float(s["pledge"]) > P["pledge_max"]: f.append(f"pledge {s['pledge']}%")
+    if s.get("pledge") not in (None, "") and float(s["pledge"]) >= P["pledge_max"]: f.append(f"pledge {s['pledge']}%")
     own = len(f)
     if s["de"] is None or s["de"] > P["de_max"]: f.append("lender (no borrowings row)" if s["de"] is None else f"debt/res {s['de']:.2f} > {P['de_max']}")
     deb = len(f)
@@ -123,7 +123,7 @@ def run(icici_path, raw_path, reasons_path, positions, funds, net_pct, max_age_h
     rows = {}
     for x in sh:
         s = by[x]; s.update(icici[x]); s["fails"] = checks(s); rows[x] = s
-    o = [x for x in sh if rows[x]["_stage"] != "ownership"]; F.append((f"Ownership: promoter >= {P['promoter_min']:.0f}%, public <= {P['public_max']:.0f}%, pledge 0", len(o)))
+    o = [x for x in sh if rows[x]["_stage"] != "ownership"]; F.append((f"Ownership: promoter >= {P['promoter_min']:.0f}%, public <= {P['public_max']:.0f}%, pledge < {P['pledge_max']}%", len(o)))
     de = [x for x in o if rows[x]["_stage"] not in ("debt",)]; F.append((f"Debt / reserves <= {P['de_max']} (lenders fail)", len(de)))
     g = [x for x in de if not rows[x]["fails"]]; F.append((f"TTM sales and PAT >= {P['growth_min']:.0f}% YoY, PAT positive", len(g)))
     dip = [x for x in g if rows[x]["pct_above_low"] is not None and rows[x]["pct_above_low"] <= P["dip_max"]]; F.append((f"Dip: within {P['dip_max']:.0f}% of 52w low", len(dip)))

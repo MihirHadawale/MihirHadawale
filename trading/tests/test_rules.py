@@ -77,6 +77,10 @@ def test_screen_funnel_and_rules(tmp_path):
     counts = [n for _, n in res["funnel"]]
     assert counts == [11, 10, 10, 10, 10, 8, 7, 6, 5, 4, 3]   # EDGE (IM 41.5%) passes the <=42% cut, HIIM (45%) does not
     assert screen.P["im_max"] == 42.0
+    assert screen.P["pledge_max"] == 0.1  # "~0%": 0.01% passes, 0.60% fails
+    s = {"promoter": 60, "public": 10, "pledge": 0.01, "de": 0.1, "sales_yoy": 5, "pat_yoy": 5, "pat_ttm": 10}
+    assert not screen.checks(s)
+    assert screen.checks({**s, "pledge": 0.6}) == ["pledge 0.6%"]
     assert res["out"] == ["REJ"] and "NEW" in res["uncl"] and not res["complete"]
     assert res["top5"] == ["GOOD"]                       # held excluded, unclassified not in top 5
     g = res["rows"]["GOOD"]
