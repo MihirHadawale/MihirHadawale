@@ -9,7 +9,7 @@ The raw file's scrape time is printed and stored; the script REFUSES data older 
 (default 18 h) so stale data can't be reused silently.
 
 Funnel (counts at each stage): ICICI MTF-funded -> own funds (IM %) <= 40% -> scanned (non-ETF)
--> price data -> shareholding data -> promoter >= 50 & public <= 21 & pledge <= 12% of promoter shares and not rising vs last quarter (flagged when >= 0.1%) -> debt/reserves
+-> price data -> shareholding data -> promoter >= 50 & public <= 21 & pledge <= 10% of promoter shares and not rising vs last quarter (flagged when >= 0.1%) -> debt/reserves
 <= 0.5 (lenders fail) -> TTM sales and PAT >= -2% YoY and PAT > 0 -> within 20% of 52w low ->
 liquidity >= Rs 25 lakh/day -> fall reason not REJECT. EVERY dip-passer must carry a fall
 reason; unclassified names are listed and the run is marked INCOMPLETE. MF/FII % is shown,
@@ -25,7 +25,7 @@ from pathlib import Path
 import openpyxl
 from . import core, triggers
 
-P = dict(im_max=42.0, promoter_min=50.0, public_max=21.0, pledge_max=12.0, pledge_flag=0.1, de_max=0.5,
+P = dict(im_max=42.0, promoter_min=50.0, public_max=21.0, pledge_max=10.0, pledge_flag=0.1, de_max=0.5,
          growth_min=-2.0, dip_max=20.0, liq_min_lakh=25.0, leg_funds=10000.0, reserve=5000.0,
          leg2_drop=7.0, horizon_days=60, net_pct=5.0, K=triggers.K)
 TIER = {"KEEP": 0, "KEEP-CAUTIOUS": 1, "DRIFT": 2, "CAUTION": 3, "UNCLASSIFIED": 4, "REJECT": 9}
@@ -64,7 +64,7 @@ def derive(s):
     return s
 
 def pledge_fails(s):
-    """Pledge (% of promoter shares): <= 12% passes, but at/above 0.1% it must be flat or falling vs the
+    """Pledge (% of promoter shares): <= 10% passes, but at/above 0.1% it must be flat or falling vs the
     previous quarter (SHP XBRL, same source both quarters); an unknown trend fails."""
     if s.get("pledge") in (None, ""): return []
     p = float(s["pledge"])
@@ -176,7 +176,8 @@ def run(icici_path, raw_path, reasons_path, positions, funds, net_pct, max_age_h
         s = rows[x]; s.update(leg1(s, s["im"], net_pct))
         s["held"] = f"YES ({held[x]['qty']} sh): add-on only" if x in held else ""
         s["pledge_txt"] = pledge_txt(s)
-    keep.sort(key=lambda x: (TIER[rows[x]["tier"]], rows[x]["pct_above_low"]))
+    pledged = lambda x: float(rows[x].get("pledge") or 0) >= P["pledge_flag"]   # pledged names rank below unpledged in the same tier
+    keep.sort(key=lambda x: (TIER[rows[x]["tier"]], pledged(x), rows[x]["pct_above_low"]))
     for i, x in enumerate(keep, 1): rows[x]["rank"] = i
     top5 = [x for x in keep if x not in held and rows[x]["tier"] in ("KEEP", "KEEP-CAUTIOUS")][:5]
     held_rev = []
@@ -218,7 +219,7 @@ def write(res, outdir, stamp):
              f"Available funds: cash limit ₹{res['cash'][0]} ({res['cash'][1]}, {res['cash'][2]}) = {int((res['cash'][0] or 0)//25000)} new stock(s) fully funded at ₹25k each (10k+10k+5k).",
              "SIZING: leg 1 ₹10k own funds (40%), leg 2 ₹10k on a further dip (40%; level set by account holder), ₹5k top-up reserve (20%). Qty = floor(10,000 / (price × ICICI IM %)).",
              f"Trigger est = {P['K']} × funded/qty (calibrated on the first real Add Margin). Replace with ICICI's figure after buying.",
-             "Ranking: tier KEEP > KEEP-CAUTIOUS > DRIFT > CAUTION, then deepest dip (lowest % above 52w low). Top 5 excludes held stocks.",
+             "Ranking: tier KEEP > KEEP-CAUTIOUS > DRIFT > CAUTION, then unpledged before pledged (>= 0.1%), then deepest dip (lowest % above 52w low). Top 5 excludes held stocks.",
              "Costs: Prime 4999 brokerage 0.10% ×2, STT 0.1% ×2, stamp, exch, GST, DP ₹20, pledge ₹25 ×2 (+GST), interest 10.99% on funded for the horizon.",
              "No stop-losses. Research only; every order needs the account holder's signed approval."]
     if not res["complete"]:
