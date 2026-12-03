@@ -39,7 +39,7 @@ function parse(html, sym, basis) {
     sector: doc.querySelector('a[href*="/market/"]')?.textContent.trim() || '',
     sales_ttm: sum4(sales), sales_ttm_prev: prev4(sales), pat_ttm: sum4(pat), pat_ttm_prev: prev4(pat),
     borrowings: borr ? borr[borr.length - 1] : null, reserves: res ? res[res.length - 1] : null, is_lender: !borr,
-    promoter: shp('Promoters'), public: shp('Public'), fii_dii: (fii || 0) + (dii || 0), pledge: null,
+    promoter: shp('Promoters') ?? (shp('Public') != null ? 0 : null), public: shp('Public'), fii_dii: (fii || 0) + (dii || 0), pledge: null,
     avg_traded_lakh: null /* filled from NSE bhavcopy get_volume_analysis: avg(close*volume)/1e5 */ };
 }
 async function fetchOne(sym, std) {
@@ -53,7 +53,8 @@ async function fetchOne(sym, std) {
 async function scrapeAll(symbols, { workers = 2 } = {}) {
   const key = 'SCRAPE_' + new Date().toISOString().slice(0, 10);
   const R = JSON.parse(localStorage.getItem(key) || '{}'); const q = symbols.filter(s => !R[s]);
-  async function w() { while (q.length) { const s = q.shift(); let d = await fetchOne(s, false); if (!d || d.price == null) d = await fetchOne(s, true);
+  async function w() { while (q.length) { const s = q.shift(); let d = await fetchOne(s, false); const thin = x => !x || x.price == null || x.sales_ttm_prev == null || x.pat_ttm_prev == null;
+      if (thin(d)) { const e = await fetchOne(s, true); if (e && (!thin(e) || !d || d.price == null)) d = e; } /* consolidated page can exist with < 8 quarters */
       R[s] = d || { symbol: s, error: true }; localStorage.setItem(key, JSON.stringify(R)); } }
   await Promise.all(Array.from({ length: workers }, w));
   for (const s of Object.keys(R)) if (R[s].basis === 'standalone') { const c = await fetchOne(s, false); if (c && c.price != null) R[s] = c; }
