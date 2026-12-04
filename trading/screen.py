@@ -156,7 +156,8 @@ def run(icici_path, raw_path, reasons_path, positions, funds, net_pct, max_age_h
                 r = C.stale("price", s["_asof"].get("price"), now, max_age_h); r and bad.append(f"{s['symbol']} price: {r}")
         if bad: raise SystemExit(f"STALE DATA ({len(bad)}): " + "; ".join(bad[:15]) + (" ..." if len(bad) > 15 else "")
                                  + ". Monthly groups: re-scrape (cache seed); price: cache prices from NSE bulk quotes.")
-        meta = dict(meta, ages=C.age_lines(C.ages(stocks, now, uni), now) + [
+        ag = C.ages(stocks, now, uni); ag["price"] = C.ages(stocks, now, need)["price"]
+        meta = dict(meta, ages=C.age_lines(ag, now) + [
             f"(prices checked for the {len(need)} stocks that pass every non-price rule, plus held; the rest fail on monthly data)"])
     elif meta.get("scraped_at"):
         age = (now - dt.datetime.fromisoformat(meta["scraped_at"])).total_seconds() / 3600
@@ -190,6 +191,8 @@ def run(icici_path, raw_path, reasons_path, positions, funds, net_pct, max_age_h
         s = rows[x]; s.update(leg1(s, s["im"], net_pct))
         s["held"] = f"YES ({held[x]['qty']} sh): add-on only" if x in held else ""
         s["pledge_txt"] = pledge_txt(s)
+        s["price_date"] = (s.get("_asof") or {}).get("price", meta.get("scraped_at", ""))[:16].replace("T", " ")
+        s["flags"] = "; ".join(x for x in (s.get("bs_mark", "").split(" (")[0], "PLEDGE " + str(s["pledge"]) + "%" if float(s.get("pledge") or 0) >= P["pledge_flag"] else "") if x)
     pledged = lambda x: float(rows[x].get("pledge") or 0) >= P["pledge_flag"]   # pledged names rank below unpledged in the same tier
     cashrank = lambda x: 0 if (rows[x].get("cash_debt") or 0) >= P["fortress"] else (1 if (rows[x].get("cash_debt") or 0) >= 1 else 2)
     keep.sort(key=lambda x: (TIER[rows[x]["tier"]], pledged(x), cashrank(x), rows[x]["pct_above_low"]))
@@ -211,7 +214,7 @@ def run(icici_path, raw_path, reasons_path, positions, funds, net_pct, max_age_h
     return dict(funnel=F, rows=rows, keep=keep, out=out, top5=top5, uncl=uncl, held=held_rev, missing=missing,
                 meta=meta, cash=cash, complete=not uncl and not missing)
 
-COLS = [("rank","Rank"),("symbol","Symbol"),("sector","Sector"),("held","Held"),("price","Price"),("high52","52w high"),("low52","52w low"),
+COLS = [("rank","Rank"),("symbol","Symbol"),("sector","Sector"),("held","Held"),("price","Price"),("price_date","Price as of"),("high52","52w high"),("low52","52w low"),
         ("pct_above_low","% above 52w low"),("pct_off_high","% off 52w high"),("mcap","Mcap ₹ Cr"),("avg_traded_lakh","Avg traded ₹ lakh/day"),
         ("promoter","Promoter %"),("public","Public %"),("fii_dii","FII+DII % (info only)"),("pledge_txt","Pledge"),("de","Debt÷Equity"),("icr","Interest cover x"),("cash_debt","Cash÷Debt"),("bs_mark","Balance sheet"),
         ("sales_yoy","TTM sales YoY %"),("pat_yoy","TTM PAT YoY %"),("basis","Data basis"),("reason","Reason for fall"),("call","Call"),
@@ -251,6 +254,12 @@ def write(res, outdir, stamp):
     lc = [("symbol","Symbol"),("price","Price"),("pct_above_low","% above low"),("call","Call"),("qty","Leg1 qty"),("position","Position ₹"),
           ("trigger","Est trigger"),("dist","Dist %"),("loss10","−10% ₹"),("loss20","−20% ₹"),("m15","→−15%"),("m20","→−20%"),("m25","→−25%"),("target","Target ₹")]
     pngs.append(R.table_png(outdir / f"mtf-new-positions-{stamp}-top5.png", "Top 5 new positions: leg-1 table", lc, pick(res["top5"])))
+    pc = [("rank","#"),("symbol","Symbol"),("held","Held"),("price","Price"),("price_date","As of"),("high52","52w high"),("low52","52w low"),
+          ("pct_off_high","% below high"),("pct_above_low","% above low"),("tier","Call"),("flags","Flags")]
+    pk = [dict(r, held="held" if r.get("held") else "") for r in pick(res["keep"])]
+    for i in range(0, len(pk), 30):
+        pngs.append(R.table_png(outdir / f"mtf-new-positions-{stamp}-picks{i // 30 + 1}.png",
+                                f"All passing stocks, ranked ({i + 1}-{min(i + 30, len(pk))} of {len(pk)}); 52w range and current price", pc, pk[i:i + 30]))
     ks = pick(res["keep"])
     if ks:
         pngs.append(R.bar_png(outdir / f"mtf-new-positions-{stamp}-range.png", "% above 52w low (all passing)", [k["symbol"] for k in ks],
